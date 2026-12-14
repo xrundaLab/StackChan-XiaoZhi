@@ -34,6 +34,7 @@ enum class WavStatus {
     kEmptyRecording,
     kShortWrite,
     kCloseFailed,
+    kRenameFailed,
 };
 
 const char* WavStatusName(WavStatus status);
