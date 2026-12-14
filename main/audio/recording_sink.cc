@@ -117,16 +117,16 @@ RecoveryResult RecordingSink::Recover(Storage* storage, const std::string& dir,
         const uint64_t data_bytes = size - 44;
         const uint64_t valid_bytes = (data_bytes / block_align) * block_align;
 
+        // 始终按文件实际长度回填 WAV 头（崩溃残留头的头大小为占位 0）。
+        uint8_t b4[4];
+        PutU32(b4, static_cast<uint32_t>(36 + valid_bytes));
+        file->Seek(4);
+        file->Write(b4, sizeof(b4));
+        PutU32(b4, static_cast<uint32_t>(valid_bytes));
+        file->Seek(40);
+        file->Write(b4, sizeof(b4));
         if (valid_bytes != data_bytes) {
-            // 按完整样本恢复声明长度（尾部残帧被 WAV 声明忽略）。
-            uint8_t b4[4];
-            PutU32(b4, static_cast<uint32_t>(36 + valid_bytes));
-            file->Seek(4);
-            file->Write(b4, sizeof(b4));
-            PutU32(b4, static_cast<uint32_t>(valid_bytes));
-            file->Seek(40);
-            file->Write(b4, sizeof(b4));
-            result.truncated.push_back(tmp);
+            result.truncated.push_back(tmp);  // 尾部残帧被 WAV 声明忽略
         }
         file->Sync();
         file->Close();
