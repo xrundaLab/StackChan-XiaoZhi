@@ -1,0 +1,14 @@
+# v2.0.0
+
+> 版本说明占位目录。PRD 及本版本相关设计文档放在此目录下。
+
+- **上一版本**：v0.0.6
+- **本版本定位**：新功能开发（版本号 0.0.6 → 2.0.0，大版本跃迁）
+- **状态**：规划中
+
+## 文档索引
+
+| 文档 | 说明 |
+| --- | --- |
+| [StackChan-Meeting-Agent-PRD.md](StackChan-Meeting-Agent-PRD.md) | 会议录音机器人 PRD（v0.1，2026-12-14，待技术验证） |
+| [M1.1-baseline-verification.md](M1.1-baseline-verification.md) | M1.1 基线核对：上游版本、构建配置与许可（Issue #1） |
