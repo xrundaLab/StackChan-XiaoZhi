@@ -26,3 +26,4 @@
 | [M4-feedback.md](M4-feedback.md) | M4 表情与状态反馈：静默表情/屏幕提示/验收（Issue #21–#23） |
 | [M5-tracking.md](M5-tracking.md) | M5 发言人追踪可行性：方向估算/稳定转向/双麦验证/验收（Issue #24–#27） |
 | [M6-quality-stability.md](M6-quality-stability.md) | M6 音质与稳定性：远场/故障恢复/真实会议验收（Issue #28–#30，实机阻塞） |
+| [M7-harness.md](M7-harness.md) | M7 Harness 对接：异步上传/幂等重试/会话关联/契约与端到端验收（Issue #31–#35） |
