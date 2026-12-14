@@ -17,3 +17,4 @@
 | [M1.3-k151-hardware-compatibility.md](M1.3-k151-hardware-compatibility.md) | M1.3 K151 硬件接口核对与实机测试计划（Issue #3） |
 | [M1.4-clean-build.md](M1.4-clean-build.md) | M1.4 复现 ESP-IDF 目标板干净构建（Issue #4） |
 | [M1.5-firmware-recovery.md](M1.5-firmware-recovery.md) | M1.5 实机批次与原固件恢复路径（Issue #5，🚫 硬件阻塞） |
+| [M2.1-pcm-tap.md](M2.1-pcm-tap.md) | M2.1 音频分流接口 PcmTap（Issue #7） |
