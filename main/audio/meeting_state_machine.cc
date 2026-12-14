@@ -105,6 +105,9 @@ void MeetingStateMachine::ReportFault(const std::string& msg) {
 }
 
 MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_token) {
+    // 序列化：并发停止（语音 + 物理）只会触发一次 on_close_。
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+
     // 旧会话迟到回调：令牌不匹配则丢弃，绝不误报成功。
     const bool stale = session_token != 0 && session_token != session_token_;
 
@@ -115,7 +118,15 @@ MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_t
             } else if (event == MeetingEvent::kStartCommand) {
                 // 直接开始（物理/MCP 启动）：先进入指令识别，再打开录音器。
                 TransitionTo(MeetingState::kCommandRecognizing);
+                open_requested_ = true;
                 if (on_open_) on_open_();
+            } else if (event == MeetingEvent::kRecordingOpened) {
+                // 打开期间已被取消的迟到回调：确保录音器停止，不进入录音。
+                if (cancel_pending_) {
+                    cancel_pending_ = false;
+                    open_requested_ = false;
+                    if (on_close_) on_close_();
+                }
             } else if (event == MeetingEvent::kStopCommand ||
                        event == MeetingEvent::kInvalidCommand ||
                        event == MeetingEvent::kCommandTimeout) {
@@ -125,16 +136,27 @@ MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_t
 
         case MeetingState::kCommandRecognizing:
             if (event == MeetingEvent::kStartCommand) {
+                open_requested_ = true;
                 if (on_open_) on_open_();  // 打开录音器，等待 kRecordingOpened
             } else if (event == MeetingEvent::kRecordingOpened) {
+                open_requested_ = false;
+                cancel_pending_ = false;
                 session_token_++;  // 新会话令牌
                 TransitionTo(MeetingState::kRecording);
             } else if (event == MeetingEvent::kStopCommand ||
                        event == MeetingEvent::kInvalidCommand ||
                        event == MeetingEvent::kCommandTimeout) {
+                // 打开尚未完成即停止：取消挂起的打开，避免录音器判定成功后在后台继续采集。
+                if (open_requested_) {
+                    open_requested_ = false;
+                    cancel_pending_ = true;
+                    if (on_close_) on_close_();
+                }
                 TransitionTo(MeetingState::kIdle);
             } else if (event == MeetingEvent::kCaptureFailed ||
                        event == MeetingEvent::kStorageFault) {
+                open_requested_ = false;
+                cancel_pending_ = false;
                 ReportFault("capture_failed");
                 TransitionTo(MeetingState::kFault);
             }
@@ -150,6 +172,8 @@ MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_t
                 // 幂等：录音中重复开始不打断。
             } else if (event == MeetingEvent::kCaptureFailed ||
                        event == MeetingEvent::kStorageFault) {
+                open_requested_ = false;
+                cancel_pending_ = false;
                 ReportFault("capture_failed");
                 TransitionTo(MeetingState::kFault);
             }
@@ -166,6 +190,8 @@ MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_t
                 // 幂等：重复开始不打断。
             } else if (event == MeetingEvent::kCaptureFailed ||
                        event == MeetingEvent::kStorageFault) {
+                open_requested_ = false;
+                cancel_pending_ = false;
                 ReportFault("capture_failed");
                 TransitionTo(MeetingState::kFault);
             }
@@ -185,6 +211,8 @@ MeetingState MeetingStateMachine::OnEvent(MeetingEvent event, uint32_t session_t
         case MeetingState::kDone:
         case MeetingState::kFault:
             if (event == MeetingEvent::kConfirmed) {
+                open_requested_ = false;
+                cancel_pending_ = false;
                 TransitionTo(MeetingState::kIdle);
             }
             break;

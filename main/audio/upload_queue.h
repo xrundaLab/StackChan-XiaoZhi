@@ -2,6 +2,7 @@
 #define UPLOAD_QUEUE_H
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,7 @@ private:
     bool Exists(const std::vector<UploadTask>& tasks, const std::string& key) const;
     void Persist();
 
+    mutable std::mutex mutex_;
     UploadTaskStore* store_ = nullptr;
     IUploadTransport* transport_ = nullptr;
     UploadConfig config_;

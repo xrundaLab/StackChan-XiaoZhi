@@ -22,6 +22,8 @@ public:
         uint64_t frames_in = 0;       // 提交到环形缓冲的帧
         uint64_t frames_written = 0;  // 成功写盘帧
         uint64_t frames_dropped = 0;  // 环形缓冲溢出丢弃帧
+        uint64_t frames_write_failed = 0;     // 写盘失败丢失帧
+        uint64_t frames_channel_mismatch = 0;  // 声道不匹配丢弃帧
         size_t queue_peak = 0;        // 队列高水位
         bool storage_error = false;   // 写盘/存储错误
     };
@@ -63,6 +65,7 @@ private:
     Stats stats_;
     FaultCallback fault_cb_;
     std::vector<int16_t> pop_buf_;
+    std::vector<int16_t> mono_buf_;  // 双声道→单声道抽取缓冲
 };
 
 #ifdef ESP_PLATFORM

@@ -30,6 +30,7 @@ bool UploadQueue::Enqueue(const std::string& session_id, const std::string& path
     if (path.size() >= 4 && path.compare(path.size() - 4, 4, ".tmp") == 0) return false;
 
     const std::string key = MakeIdempotencyKey(session_id, checksum);
+    std::lock_guard<std::mutex> lock(mutex_);
     if (Exists(tasks_, key)) return false;  // 重复入队不重复创建
 
     UploadTask task;
@@ -47,36 +48,51 @@ void UploadQueue::Load() {
     if (store_ == nullptr) return;
     std::vector<UploadTask> loaded;
     if (store_->Load(&loaded)) {
+        std::lock_guard<std::mutex> lock(mutex_);
         tasks_ = std::move(loaded);
     }
 }
 
 bool UploadQueue::Pump() {
-    if (tasks_.empty() || transport_ == nullptr) {
-        return !tasks_.empty();
+    UploadTask task;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (tasks_.empty() || transport_ == nullptr) {
+            return !tasks_.empty();
+        }
+        // 拷贝队首任务，避免在阻塞的传输调用期间持有引用（Enqueue 可能重分配 vector）。
+        task = tasks_.front();
     }
-    UploadTask& task = tasks_.front();
+
+    // 传输调用在锁外进行：上传期间新录音入队不被阻塞。
     const UploadOutcome outcome = transport_->Upload(task);
 
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::find_if(tasks_.begin(), tasks_.end(), [&task](const UploadTask& t) {
+        return t.idempotency_key == task.idempotency_key;
+    });
+    if (it == tasks_.end()) {
+        return !tasks_.empty();
+    }
+
     if (outcome == UploadOutcome::kOk) {
-        tasks_.erase(tasks_.begin());
+        tasks_.erase(it);
         ++done_;
         Persist();
         return !tasks_.empty();
     }
-
     if (outcome == UploadOutcome::kPermanent) {
         // 失败不删除源文件（本层从不触碰本地文件）。
-        tasks_.erase(tasks_.begin());
+        tasks_.erase(it);
         ++failed_;
         Persist();
         return !tasks_.empty();
     }
 
-    // 可重试：累计尝试，超限则失败；否则保留队首等待下次。
-    ++task.attempts;
-    if (task.attempts > config_.max_retries) {
-        tasks_.erase(tasks_.begin());
+    // 可重试：累计尝试，超限则失败；否则保留等待下次。
+    ++it->attempts;
+    if (it->attempts > config_.max_retries) {
+        tasks_.erase(it);
         ++failed_;
         Persist();
         return !tasks_.empty();
@@ -85,7 +101,10 @@ bool UploadQueue::Pump() {
     return true;
 }
 
-size_t UploadQueue::pending() const { return tasks_.size(); }
+size_t UploadQueue::pending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tasks_.size();
+}
 
 void UploadQueue::Persist() {
     if (store_ != nullptr) {

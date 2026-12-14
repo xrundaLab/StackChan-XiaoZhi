@@ -54,7 +54,26 @@ void LocalRecorder::OnPcm(const PcmFrame& frame) {
         return;
     }
     stats_.frames_in += frame.frames;
-    const size_t written = ring_.Push(frame.samples, frame.frames);
+
+    const int dst_channels = format_.channels;
+    size_t written = 0;
+    if (frame.channels == dst_channels) {
+        // 声道一致：直接入队。
+        written = ring_.Push(frame.samples, frame.frames);
+    } else if (frame.channels == 2 && dst_channels == 1) {
+        // 双声道源（麦 + AEC 参考）→ 单声道：抽取麦克风声道（通道 0，偶数索引）。
+        mono_buf_.resize(frame.frames);
+        for (size_t i = 0; i < frame.frames; ++i) {
+            mono_buf_[i] = frame.samples[2 * i];
+        }
+        written = ring_.Push(mono_buf_.data(), frame.frames);
+    } else {
+        // 不支持的声道组合（如单声道源写双声道 WAV）：丢弃并计数，绝不越界读。
+        stats_.frames_channel_mismatch += frame.frames;
+        ReportFault("channel_mismatch");
+        return;
+    }
+
     if (written < frame.frames) {
         // 生产者不阻塞的代价：计数 + 上报，绝不静默。
         ReportFault("ring_overflow");
@@ -73,6 +92,7 @@ size_t LocalRecorder::PumpOnce(int64_t now_ms, size_t max_frames) {
     }
     if (!sink_->WriteSamples(pop_buf_.data(), got)) {
         stats_.storage_error = true;
+        stats_.frames_write_failed += got;  // 已出队但写失败：计入丢失，保持守恒
         ReportFault("write_failed");
         return got;  // 已消费但写失败
     }

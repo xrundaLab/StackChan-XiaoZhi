@@ -185,6 +185,30 @@ void TestIdempotencyKeyStable() {
     CHECK(UploadQueue::MakeIdempotencyKey("s", "c") != UploadQueue::MakeIdempotencyKey("s", "d"));
 }
 
+// 上传期间新录音入队：传输回调内重入 Enqueue，验证无悬垂引用/崩溃。
+struct ReentrantTransport : IUploadTransport {
+    UploadQueue* queue = nullptr;
+    int calls = 0;
+    UploadOutcome Upload(const UploadTask&) override {
+        ++calls;
+        if (queue != nullptr) {
+            queue->Enqueue("s-new", "/new.wav", "crc-new", true);
+        }
+        return UploadOutcome::kOk;
+    }
+};
+
+void TestEnqueueDuringUpload() {
+    FakeStore store;
+    ReentrantTransport transport;
+    UploadQueue q(&store, &transport, EnabledConfig());
+    transport.queue = &q;
+    CHECK(q.Enqueue("s1", "/a.wav", "crc1", true));
+    q.Pump();  // 传输回调内入队新任务
+    CHECK(q.done() == 1);
+    CHECK(q.pending() == 1);  // 新任务已入队且状态未损坏
+}
+
 }  // namespace
 
 int main() {
@@ -198,6 +222,7 @@ int main() {
     TestRestartPersists();
     TestNewRecordingNotBlocked();
     TestIdempotencyKeyStable();
+    TestEnqueueDuringUpload();
 
     if (g_failures == 0) {
         std::printf("ALL TESTS PASSED (%d checks)\n", g_checks);

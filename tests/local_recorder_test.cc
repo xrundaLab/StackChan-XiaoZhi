@@ -189,6 +189,63 @@ void TestStopBeforeStart() {
     CHECK(meta.status == WavStatus::kNotOpened);
 }
 
+void TestChannelDownmixToMono() {
+    // 双声道源（麦 + AEC 参考）写单声道 WAV → 抽取麦克风声道。
+    MemoryStorage s;
+    LocalRecorder rec;
+    CHECK(rec.Start(&s, "dir", "downmix", {16000, 1, 16}, false, 0, 1024));
+    for (size_t i = 0; i < 100; ++i) {
+        int16_t buf[2] = {static_cast<int16_t>(i), static_cast<int16_t>(1000 + i)};
+        PcmFrame f;
+        f.samples = buf;
+        f.frames = 1;
+        f.channels = 2;
+        f.sample_rate = 16000;
+        rec.OnPcm(f);
+    }
+    const SessionMetadata meta = rec.Stop();
+    CHECK(meta.status == WavStatus::kOk);
+    CHECK(meta.frames_written == 100);
+    std::vector<uint8_t> bytes;
+    CHECK(s.ReadFile("dir/downmix.wav", &bytes));
+    const ParsedWav p = ParseWav(bytes);
+    CHECK(p.ok && p.samples.size() == 100);
+    bool ok = true;
+    for (size_t i = 0; i < p.samples.size(); ++i) {
+        if (p.samples[i] != static_cast<int16_t>(i)) { ok = false; break; }
+    }
+    CHECK(ok);  // 录到的是麦克风声道，而非交错的参考声道
+}
+
+void TestChannelMismatchRejected() {
+    // 单声道源写双声道 WAV → 拒绝（不越界读），计入 channel_mismatch。
+    MemoryStorage s;
+    LocalRecorder rec;
+    CHECK(rec.Start(&s, "dir", "mismatch", {16000, 2, 16}, false, 0, 1024));
+    int16_t mono = 5;
+    PcmFrame f;
+    f.samples = &mono;
+    f.frames = 1;
+    f.channels = 1;
+    f.sample_rate = 16000;
+    rec.OnPcm(f);
+    CHECK(rec.GetStats().frames_channel_mismatch == 1);
+    rec.Stop();
+}
+
+void TestWriteFailureCounted() {
+    MemoryStorage s;
+    LocalRecorder rec;
+    CHECK(rec.Start(&s, "dir", "wfail", {16000, 1, 16}, false, 0, 256));
+    FeedFrames(rec, 0, 100);
+    s.card_removed = true;  // 写盘失败
+    rec.PumpOnce(0, 1024);
+    const auto st = rec.GetStats();
+    CHECK(st.storage_error);
+    CHECK(st.frames_write_failed >= 100);  // 出队但写失败的帧被计入丢失
+    rec.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -198,6 +255,9 @@ int main() {
     TestConsecutiveSessionsNoResidue();
     TestMountFailures();
     TestStopBeforeStart();
+    TestChannelDownmixToMono();
+    TestChannelMismatchRejected();
+    TestWriteFailureCounted();
 
     if (g_failures == 0) {
         std::printf("ALL TESTS PASSED (%d checks)\n", g_checks);

@@ -298,8 +298,15 @@ StorageStatus SdSpiStorage::Mount() {
 
     sdmmc_card_t* card = nullptr;
     err = esp_vfs_fat_sdspi_mount(config_.mount_point, &host, &slot, &mcfg, &card);
-    if (err == ESP_ERR_NOT_FOUND) { last_ = StorageStatus::kNoCard; return last_; }
-    if (err != ESP_OK) { last_ = StorageStatus::kIoError; return last_; }
+    if (err != ESP_OK) {
+        // 失败时释放总线，否则插卡后重试会因 spi_bus_initialize 返回 INVALID_STATE 永久失败。
+        if (bus_initialized_) {
+            spi_bus_free(static_cast<spi_host_device_t>(config_.spi_host));
+            bus_initialized_ = false;
+        }
+        last_ = (err == ESP_ERR_NOT_FOUND) ? StorageStatus::kNoCard : StorageStatus::kIoError;
+        return last_;
+    }
     card_ = card;
     mounted_ = true;
     last_ = StorageStatus::kOk;
@@ -350,7 +357,10 @@ std::unique_ptr<StorageFile> SdSpiStorage::Open(const std::string& path) {
 }
 
 bool SdSpiStorage::Exists(const std::string& path) {
-    return std::fopen(FullPath(path).c_str(), "rb") != nullptr;
+    FILE* fp = std::fopen(FullPath(path).c_str(), "rb");
+    if (fp == nullptr) return false;
+    std::fclose(fp);  // 关闭，避免耗尽 FATFS 文件描述符
+    return true;
 }
 
 std::unique_ptr<StorageFile> SdSpiStorage::OpenExisting(const std::string& path) {
