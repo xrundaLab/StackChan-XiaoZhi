@@ -13,3 +13,4 @@
 | [StackChan-Meeting-Agent-PRD.md](StackChan-Meeting-Agent-PRD.md) | 会议录音机器人 PRD（v0.1，2026-12-14，待技术验证） |
 | [M1.1-baseline-verification.md](M1.1-baseline-verification.md) | M1.1 基线核对：上游版本、构建配置与许可（Issue #1） |
 | [M1-build-guide.md](M1-build-guide.md) | M1 实机构建、烧录与验收清单 |
+| [M1.2-audio-chain-audit.md](M1.2-audio-chain-audit.md) | M1.2 音频采集、唤醒与对话链路审计（Issue #2） |
