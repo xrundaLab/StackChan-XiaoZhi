@@ -20,3 +20,4 @@
 | [M2.1-pcm-tap.md](M2.1-pcm-tap.md) | M2.1 音频分流接口 PcmTap（Issue #7） |
 | [M2.2-pcm-ring-buffer.md](M2.2-pcm-ring-buffer.md) | M2.2 有界录音队列与丢帧计数（Issue #8） |
 | [M2.3-wav-writer.md](M2.3-wav-writer.md) | M2.3 可校验 WAV 写入与会话元数据（Issue #9） |
+| [M2.4-M2.7-local-recording.md](M2.4-M2.7-local-recording.md) | M2.4–M2.7 本地连续录音：存储/临时文件/集成/验收（Issue #10–#13） |

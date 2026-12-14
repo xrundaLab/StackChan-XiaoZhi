@@ -31,6 +31,7 @@ const char* WavStatusName(WavStatus status) {
         case WavStatus::kEmptyRecording: return "empty_recording";
         case WavStatus::kShortWrite: return "short_write";
         case WavStatus::kCloseFailed: return "close_failed";
+        case WavStatus::kRenameFailed: return "rename_failed";
     }
     return "unknown";
 }
