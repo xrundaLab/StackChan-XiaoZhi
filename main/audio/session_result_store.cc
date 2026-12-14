@@ -1,5 +1,6 @@
 #include "session_result_store.h"
 
+#include <cstdlib>
 #include <sstream>
 
 const char* ResultStateName(ResultState state) {
@@ -74,8 +75,10 @@ bool SessionResultStore::Deserialize(const std::string& data) {
         if (!std::getline(ls, id, '\t')) return false;
         if (!std::getline(ls, state_str, '\t')) return false;
         std::getline(ls, detail);
-        const int state = std::stoi(state_str);
-        if (state < 0 || state > 2) return false;
+        char* end = nullptr;
+        const long state = std::strtol(state_str.c_str(), &end, 10);
+        // 非法/非数值/越界 → 返回 false，绝不抛异常导致中止。
+        if (end == state_str.c_str() || *end != '\0' || state < 0 || state > 2) return false;
         SessionResult r;
         r.session_id = id;
         r.state = static_cast<ResultState>(state);

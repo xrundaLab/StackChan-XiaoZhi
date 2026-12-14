@@ -2,11 +2,9 @@
 
 bool TouchStopDetector::OnTouch(int zone, bool pressed, int64_t now_ms) {
     if (zone != config_.zone) {
-        // 越界区：不参与；若之前在跟踪本区，则视为离开。
-        if (tracking_ && !pressed) {
-            tracking_ = false;
-            fired_ = false;
-        }
+        // 非目标区（无论是否按下）：重置跟踪，避免滑出再滑回提前触发长按。
+        tracking_ = false;
+        fired_ = false;
         return false;
     }
 

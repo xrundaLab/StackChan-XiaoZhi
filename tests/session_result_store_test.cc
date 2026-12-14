@@ -104,6 +104,15 @@ void TestLogNoContent() {
     CHECK(r.detail.find("audio") == std::string::npos);
 }
 
+void TestInvalidDeserializeNoThrow() {
+    SessionResultStore store;
+    // 损坏/非数值/越界 → 返回 false，不抛异常。
+    CHECK(store.Deserialize("bad-line-without-tabs\n") == false);
+    CHECK(store.Deserialize("sess\tnotanumber\tx\n") == false);
+    CHECK(store.Deserialize("sess\t9\tx\n") == false);
+    CHECK(store.Deserialize("sess\t1\tok\n") == true);  // 合法
+}
+
 }  // namespace
 
 int main() {
@@ -113,6 +122,7 @@ int main() {
     TestDelete();
     TestRestartConsistency();
     TestLogNoContent();
+    TestInvalidDeserializeNoThrow();
 
     if (g_failures == 0) {
         std::printf("ALL TESTS PASSED (%d checks)\n", g_checks);

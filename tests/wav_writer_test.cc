@@ -225,7 +225,8 @@ void TestSameSecondUniqueIds() {
     const std::string c = WavWriter::MakeSessionId(false, 0);
     const std::string d = WavWriter::MakeSessionId(false, 0);
     CHECK(c != d);
-    CHECK(c.rfind("U", 0) == 0);  // 未同步前缀
+    CHECK(c.rfind("U", 0) == 0);
+    CHECK(c.size() >= 10);  // U + 8 位随机盐 + "-" + 序号，降低跨重启重名
     CHECK(a.rfind("S", 0) == 0);
 }
 

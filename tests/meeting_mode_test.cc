@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -173,6 +174,46 @@ void TestConcurrentStopSavesOnce() {
     CHECK(rec.closes == 1);                    // 只保存一次
 }
 
+void TestConcurrentStopThreaded() {
+    MeetingStateMachine sm;
+    Recorder rec;
+    Wire(sm, rec);
+    DriveToRecording(sm, rec);
+    std::thread t1([&]() { sm.OnEvent(MeetingEvent::kStopCommand); });
+    std::thread t2([&]() { sm.OnEvent(MeetingEvent::kStopCommand); });
+    t1.join();
+    t2.join();
+    CHECK(rec.closes == 1);  // 跨线程并发停止只保存一次
+    CHECK(sm.state() == MeetingState::kSaving);
+}
+
+void TestStopDuringPendingOpen() {
+    MeetingStateMachine sm;
+    Recorder rec;
+    Wire(sm, rec);
+    sm.OnEvent(MeetingEvent::kStartCommand);  // 请求打开，等待 kRecordingOpened
+    CHECK(rec.opens == 1);
+    CHECK(sm.state() == MeetingState::kCommandRecognizing);
+    sm.OnEvent(MeetingEvent::kStopCommand);   // 打开未完成即停止
+    CHECK(rec.closes == 1);                    // 关闭挂起的打开
+    CHECK(sm.state() == MeetingState::kIdle);
+    // 迟到的打开回调：不得进入录音，且确保录音器停止
+    sm.OnEvent(MeetingEvent::kRecordingOpened);
+    CHECK(sm.state() == MeetingState::kIdle);
+    CHECK(rec.closes == 2);
+}
+
+void TestTouchSlideOffBack() {
+    TouchStopConfig cfg;
+    cfg.zone = 1;
+    cfg.long_press_ms = 1500;
+    TouchStopDetector det(cfg);
+    CHECK(det.OnTouch(1, true, 0) == false);     // 按下目标区
+    CHECK(det.OnTouch(2, true, 800) == false);   // 滑到 zone 2（仍按着）→ 重置
+    CHECK(det.OnTouch(1, true, 1600) == false);  // 回到 zone 1：重新计时，未达阈值
+    CHECK(det.OnTouch(1, true, 3100) == true);   // 再持续 1500ms → 触发
+}
+
 void TestPolicy() {
     CHECK(MeetingPolicy::AllowsDialogUplink(MeetingState::kIdle));
     CHECK(!MeetingPolicy::AllowsDialogUplink(MeetingState::kRecording));
@@ -275,9 +316,12 @@ int main() {
     TestStaleCallbackRejected();
     TestFaultsNoFalseSuccess();
     TestConcurrentStopSavesOnce();
+    TestConcurrentStopThreaded();
+    TestStopDuringPendingOpen();
     TestPolicy();
     TestRouteCommand();
     TestTouchStop();
+    TestTouchSlideOffBack();
     TestLight();
 
     if (g_failures == 0) {

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -62,7 +63,7 @@ public:
                       std::function<void(const std::string&)> on_fault);
 
     // 处理事件。session_token 用于丢弃旧会话迟到回调（0 表示不校验）。
-    // 返回处理后的状态。
+    // 线程安全：内部序列化；回调在锁内执行，不得重入 OnEvent 造成死锁（递归锁已兜底）。
     MeetingState OnEvent(MeetingEvent event, uint32_t session_token = 0);
 
     MeetingState state() const { return state_; }
@@ -75,8 +76,11 @@ private:
     void TransitionTo(MeetingState new_state);
     void ReportFault(const std::string& msg);
 
+    mutable std::recursive_mutex mutex_;
     MeetingState state_ = MeetingState::kIdle;
     uint32_t session_token_ = 0;  // 每次进入录音 +1，用于丢弃旧回调
+    bool open_requested_ = false;  // 已请求打开录音器（等待 kRecordingOpened）
+    bool cancel_pending_ = false;  // 打开期间被取消，需在迟到 open 时关闭录音器
 
     StateCallback on_state_;
     ActionCallback on_open_;

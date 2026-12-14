@@ -5,7 +5,23 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef ESP_PLATFORM
+#include <esp_random.h>
+#else
+#include <random>
+#endif
+
 namespace {
+
+// 进程级随机盐：未同步时钟下用于降低跨重启会话 ID 重名（否则 U000000 会覆盖旧录音）。
+uint32_t SessionSalt() {
+#ifdef ESP_PLATFORM
+    return esp_random();
+#else
+    std::random_device rd;
+    return rd();
+#endif
+}
 
 void PutU16(uint8_t* p, uint16_t v) {
     p[0] = static_cast<uint8_t>(v & 0xFF);
@@ -49,11 +65,13 @@ uint32_t WavWriter::Crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
 std::string WavWriter::MakeSessionId(bool time_synced, int64_t epoch_ms) {
     static std::atomic<uint32_t> seq{0};
     const unsigned n = static_cast<unsigned>(seq.fetch_add(1, std::memory_order_relaxed) % 1000000u);
+    static const uint32_t salt = SessionSalt();
     char buf[48];
     if (time_synced) {
         std::snprintf(buf, sizeof(buf), "S%013" PRId64 "-%06u", epoch_ms, n);
     } else {
-        std::snprintf(buf, sizeof(buf), "U%06u", n);
+        // 未同步时钟：加运行时随机盐，降低跨重启重名覆盖已录音文件的概率。
+        std::snprintf(buf, sizeof(buf), "U%08x-%06u", static_cast<unsigned>(salt), n);
     }
     return std::string(buf);
 }
