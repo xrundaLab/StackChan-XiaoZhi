@@ -10,6 +10,7 @@
 
 | 文档 | 说明 |
 | --- | --- |
+| [PROGRESS.md](PROGRESS.md) | **开发进度总览**：里程碑/组件/测试/构建/阻塞项 |
 | [StackChan-Meeting-Agent-PRD.md](StackChan-Meeting-Agent-PRD.md) | 会议录音机器人 PRD（v0.1，2026-12-14，待技术验证） |
 | [M1.1-baseline-verification.md](M1.1-baseline-verification.md) | M1.1 基线核对：上游版本、构建配置与许可（Issue #1） |
 | [M1-build-guide.md](M1-build-guide.md) | M1 实机构建、烧录与验收清单 |
