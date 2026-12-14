@@ -23,3 +23,4 @@
 | [M2.4-M2.7-local-recording.md](M2.4-M2.7-local-recording.md) | M2.4–M2.7 本地连续录音：存储/临时文件/集成/验收（Issue #10–#13） |
 | [M3-meeting-mode.md](M3-meeting-mode.md) | M3 会议模式：状态机/静默/触摸停止/状态灯/命令接入/验收（Issue #14–#20） |
 | [M4-feedback.md](M4-feedback.md) | M4 表情与状态反馈：静默表情/屏幕提示/验收（Issue #21–#23） |
+| [M5-tracking.md](M5-tracking.md) | M5 发言人追踪可行性：方向估算/稳定转向/双麦验证/验收（Issue #24–#27） |
