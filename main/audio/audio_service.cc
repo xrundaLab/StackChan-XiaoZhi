@@ -124,7 +124,7 @@ void AudioService::Initialize(AudioCodec* codec) {
 
 void AudioService::Start() {
     service_stopped_ = false;
-    xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+    xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING | AS_EVENT_RECORDING_RUNNING);
 
     esp_timer_start_periodic(audio_power_timer_, 1000000);
 
@@ -171,7 +171,10 @@ void AudioService::Stop() {
     service_stopped_ = true;
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
         AS_EVENT_WAKE_WORD_RUNNING |
-        AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+        AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+        AS_EVENT_RECORDING_RUNNING);
+    // 停服后不再向录音消费者交付，避免悬挂回调。
+    pcm_tap_.Unregister();
 
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     audio_encode_queue_.clear();
@@ -230,7 +233,8 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 void AudioService::AudioInputTask() {
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
-            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING,
+            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+            AS_EVENT_RECORDING_RUNNING,
             pdFALSE, pdFALSE, portMAX_DELAY);
 
         if (service_stopped_) {
@@ -238,6 +242,10 @@ void AudioService::AudioInputTask() {
         }
         if (audio_input_need_warmup_) {
             audio_input_need_warmup_ = false;
+            // 暖机会跳过一拍采集；录音期间如实计数，不静默吞掉。
+            if (bits & AS_EVENT_RECORDING_RUNNING) {
+                pcm_tap_.NoteWarmupSkip();
+            }
             vTaskDelay(pdMS_TO_TICKS(120));
             continue;
         }
@@ -265,18 +273,35 @@ void AudioService::AudioInputTask() {
             }
         }
 
-        /* Feed the wake word and/or audio processor */
-        if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
+        /*
+         * 单次采集、多路消费（见 M1.2 审计 §4）：
+         *   录音消费者最先（借用视图，不 move）→ 唤醒词（拷贝）→ AFE（move，必须最后）。
+         * 任一路活跃都只读一次麦，避免重复读取与数据被提前 move 掉。
+         */
+        const bool want_recording = (bits & AS_EVENT_RECORDING_RUNNING) != 0;
+        const bool want_wake_word = (bits & AS_EVENT_WAKE_WORD_RUNNING) != 0;
+        const bool want_audio_processor = (bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) != 0;
+
+        if (PcmReadRequired(want_wake_word, want_audio_processor, want_recording)) {
             int samples = 160; // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
-                if (bits & AS_EVENT_WAKE_WORD_RUNNING) {
+                const int channels = codec_->input_channels();
+                if (want_recording) {
+                    // 所有权：data 只在回调内有效，消费者须自行拷贝。
+                    pcm_tap_.Push(data.data(), data.size() / channels, channels, 16000);
+                }
+                if (want_wake_word) {
                     wake_word_->Feed(data);
                 }
-                if (bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) {
+                if (want_audio_processor) {
                     audio_processor_->Feed(std::move(data));
                 }
                 continue;
+            }
+            if (want_recording) {
+                // 读失败对录音是可见错误，不让它静默丢失。
+                pcm_tap_.NoteReadError();
             }
         }
 
@@ -614,6 +639,21 @@ void AudioService::EnableAudioTesting(bool enable) {
         audio_decode_queue_ = std::move(audio_testing_queue_);
         audio_queue_cv_.notify_all();
     }
+}
+
+bool AudioService::StartPcmTap(PcmTap::Sink sink) {
+    if (!pcm_tap_.Register(std::move(sink))) {
+        ESP_LOGW(TAG, "PCM tap already registered, rejecting");
+        return false;
+    }
+    // 独立采集需求：只开录音也必须让 audio_input 持续读麦。
+    xEventGroupSetBits(event_group_, AS_EVENT_RECORDING_RUNNING);
+    return true;
+}
+
+void AudioService::StopPcmTap() {
+    xEventGroupClearBits(event_group_, AS_EVENT_RECORDING_RUNNING);
+    pcm_tap_.Unregister();
 }
 
 void AudioService::EnableDeviceAec(bool enable) {

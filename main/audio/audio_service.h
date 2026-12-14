@@ -22,6 +22,7 @@
 #include "audio_processor.h"
 #include "processors/audio_debugger.h"
 #include "wake_word.h"
+#include "pcm_tap.h"
 #include "protocol.h"
 #include "ogg_demuxer.h"
 
@@ -51,6 +52,9 @@
 #define AS_EVENT_WAKE_WORD_RUNNING          (1 << 1)
 #define AS_EVENT_AUDIO_PROCESSOR_RUNNING    (1 << 2)
 #define AS_EVENT_PLAYBACK_NOT_EMPTY         (1 << 3)
+// 独立采集需求：录音消费者活跃时置位，即使在 Speaking 等「无唤醒/无 AFE」状态下
+// 也保持 audio_input 持续读麦（见 M1.2 审计 §3.2）。
+#define AS_EVENT_RECORDING_RUNNING          (1 << 4)
 
 #define AS_OPUS_GET_FRAME_DRU_ENUM(duration_ms)                   \
     ((duration_ms) == 5 ? ESP_OPUS_ENC_FRAME_DURATION_5_MS :      \
@@ -134,9 +138,16 @@ public:
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
 
+    // 连续 PCM 分流（M2 录音）。StartPcmTap 注册消费者并置位独立采集需求，
+    // 使 audio_input 在无唤醒/无 AFE 时仍持续读麦；StopPcmTap 注销后不再回调。
+    bool StartPcmTap(PcmTap::Sink sink);
+    void StopPcmTap();
+    PcmTap& GetPcmTap() { return pcm_tap_; }
+
 private:
     AudioCodec* codec_ = nullptr;
     AudioServiceCallbacks callbacks_;
+    PcmTap pcm_tap_;
     std::unique_ptr<AudioProcessor> audio_processor_;
     std::unique_ptr<WakeWord> wake_word_;
     std::unique_ptr<AudioDebugger> audio_debugger_;
@@ -148,8 +159,7 @@ private:
     esp_ae_rate_cvt_handle_t output_resampler_ = nullptr;
     
     // Encoder/Decoder state
-    int encoder_sample_rate_ = 16000;
-    int encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
+    int encoder_sample_rate_ = 16000;    int encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
     int encoder_frame_size_ = 0;
     int encoder_outbuf_size_ = 0;
     int decoder_sample_rate_ = 0;
