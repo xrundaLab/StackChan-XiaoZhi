@@ -7,6 +7,7 @@
 #include "i2c_device.h"
 #include "axp2101.h"
 #include "mcp_server.h"
+#include "pcm_streamer.h"
 
 #include <esp_log.h>
 #include <esp_heap_caps.h>
@@ -1492,6 +1493,12 @@ private:
     LcdDisplay* display_;
     EspVideo* camera_;
     StackChanServo servo_;
+    TcpPcmSink* tcp_sink_ = nullptr;
+    PcmStreamerService* streamer_service_ = nullptr;
+    bool recording_ = false;
+    esp_timer_handle_t rec_blink_timer_ = nullptr;
+    bool rec_blink_on_ = false;
+    uint32_t rec_send_error_count_ = 0;
     esp_timer_handle_t touchpad_timer_;
     esp_timer_handle_t batt_timer_ = nullptr;
     PowerSaveTimer* power_save_timer_;
@@ -1849,6 +1856,9 @@ private:
         si12t_last_state_ = si12t_dev_ ? Si12tReadReg(0x10) : 0;
 
         int64_t last_touch_time = 0;
+        int rec_touch_count = 0;
+        int64_t rec_first_edge = 0;
+        int64_t rec_last_edge = 0;
         const int64_t TOUCH_COOLDOWN_US = 5000000;  // 5 秒冷却
         while (true) {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -1857,11 +1867,41 @@ private:
             // 深度睡眠时屏蔽顶部触摸唤醒（仅点击屏幕可唤醒）
             if (in_deep_sleep_) continue;
 
-            // 说话时忽略顶部触摸，避免误打断语音交互
-            if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) continue;
-
-            uint8_t out = Si12tReadReg(0x10);
             int64_t now = esp_timer_get_time();
+            uint8_t out = Si12tReadReg(0x10);
+
+            // 会议录音中：抚摸两下（1.5s 内两次触碰顶部）= 静默停止录音（不发消息、不发声）
+            if (recording_) {
+                const bool pressed = (out & 0x3F) != 0;
+                const bool was_pressed = (si12t_last_state_ & 0x3F) != 0;
+                if (pressed && !was_pressed && now - rec_last_edge > 150000) {  // 新触碰沿，去抖 150ms
+                    if (rec_touch_count == 0 || now - rec_first_edge > 1500000) {
+                        rec_touch_count = 1;
+                        rec_first_edge = now;
+                    } else {
+                        ++rec_touch_count;
+                    }
+                    rec_last_edge = now;
+                    if (rec_touch_count >= 2) {
+                        ESP_LOGI(TAG, "SI12T double-touch -> silent stop recording");
+                        rec_touch_count = 0;
+                        StopStreaming();
+                    }
+                }
+                if (rec_touch_count > 0 && now - rec_first_edge > 1500000) {
+                    rec_touch_count = 0;  // 超时未完成第二下，重置
+                }
+                si12t_last_state_ = out;
+                continue;
+            }
+            rec_touch_count = 0;
+
+            // 说话时忽略顶部触摸，避免误打断语音交互
+            if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
+                si12t_last_state_ = out;
+                continue;
+            }
+
             for (int zone = 0; zone < 3; zone++) {
                 uint8_t cur = (out >> (zone * 2)) & 0x03;
                 uint8_t prev = (si12t_last_state_ >> (zone * 2)) & 0x03;
@@ -1966,6 +2006,113 @@ private:
                     ESP_LOGE(TAG, "MCP set_head_angles: servo no response - check VM_EN / servo power");
                 }
                 return true;
+            });
+    }
+
+    // 会议录音最小闭环（M8）：MCP 工具触发本地录音 → 写 WAV 到 microSD → 红灯常亮。
+    void SetAllLeds(uint16_t color) {
+        if (!py32_dev_) return;
+        uint16_t frame[12];
+        for (int i = 0; i < 12; ++i) frame[i] = color;
+        Py32SetLedFrame(frame, 12);
+    }
+
+    // 录音指示：像录像红点，红灯 400ms 亮 / 400ms 灭交替闪烁（不是常亮）。
+    static void RecBlinkCallback(void* arg) {
+        auto* self = static_cast<M5StackCoreS3Board*>(arg);
+        if (!self->recording_) return;
+        // 安全：连接持续失败（ASR/网络断）时自动停止，避免卡死在录音态。
+        if (self->streamer_service_ && self->streamer_service_->HasSendError()) {
+            if (++self->rec_send_error_count_ > 20) {  // ~8s
+                ESP_LOGW(TAG, "recording: persistent send error, auto-stopping");
+                self->rec_send_error_count_ = 0;
+                Application::GetInstance().Schedule([self]() { self->StopStreaming(); });
+                return;
+            }
+        } else {
+            self->rec_send_error_count_ = 0;
+        }
+        self->rec_blink_on_ = !self->rec_blink_on_;
+        self->SetAllLeds(self->rec_blink_on_ ? Rgb888To565(255, 0, 0) : Rgb888To565(0, 0, 0));
+    }
+
+    void InitializeRecBlinkTimer() {
+        esp_timer_create_args_t args = {};
+        args.callback = &M5StackCoreS3Board::RecBlinkCallback;
+        args.arg = this;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "rec_blink";
+        args.skip_unhandled_events = true;
+        esp_timer_create(&args, &rec_blink_timer_);
+    }
+
+    bool StartStreaming() {
+        if (recording_) return false;
+        if (tcp_sink_ == nullptr) tcp_sink_ = new TcpPcmSink("43.167.159.74", 18877);
+        if (streamer_service_ == nullptr) streamer_service_ = new PcmStreamerService();
+        auto& app = Application::GetInstance();
+        if (!streamer_service_->Start(&app.GetAudioService(), tcp_sink_, /*ring_frames=*/8000)) {
+            ESP_LOGE(TAG, "recording: start failed (server reachable?)");
+            return false;
+        }
+        // 录音时复位发送错误计数。
+        rec_send_error_count_ = 0;
+        recording_ = true;
+        app.SetMeetingRecording(true);  // 静默：关唤醒/对话上行、丢弃 TTS
+        // 录音时关闭情绪灯更新器，避免显示层 SetEmotion 把闪烁覆盖成常亮。
+        if (auto* av = static_cast<M5StackAvatarDisplay*>(display_)) {
+            av->SetLedUpdater(nullptr);
+        }
+        // 录音指示：红灯 400ms 亮 / 灭交替闪烁。
+        rec_blink_on_ = true;
+        SetAllLeds(Rgb888To565(255, 0, 0));
+        if (rec_blink_timer_) esp_timer_start_periodic(rec_blink_timer_, 400000);
+        ESP_LOGI(TAG, "Recording (stream) started -> 43.167.159.74:18877");
+        return true;
+    }
+
+    PcmStreamerStats StopStreaming() {
+        if (!recording_ || streamer_service_ == nullptr) return PcmStreamerStats{};
+        if (rec_blink_timer_) esp_timer_stop(rec_blink_timer_);
+        rec_blink_on_ = false;
+        streamer_service_->Stop();
+        recording_ = false;
+        Application::GetInstance().SetMeetingRecording(false);  // 恢复对话
+        SetAllLeds(Rgb888To565(0, 0, 0));
+        // 恢复情绪灯更新器。
+        if (auto* av = static_cast<M5StackAvatarDisplay*>(display_)) {
+            av->SetLedUpdater([this](const char* e) { UpdateLedsFromEmotion(e); });
+        }
+        return streamer_service_->GetStats();
+    }
+
+    void RegisterRecordingMcpTools() {
+        auto& mcp = McpServer::GetInstance();
+        mcp.AddTool("self.recording.start",
+            "Start a silent meeting recording: stream mic PCM to the server and turn the light "
+            "ring red. During recording the assistant stays silent (no TTS, no replies).",
+            PropertyList(),
+            [this](const PropertyList&) -> ReturnValue {
+                if (recording_) return std::string("{\"status\":\"already_recording\"}");
+                if (!StartStreaming()) return std::string("{\"status\":\"start_failed\"}");
+                return std::string("{\"status\":\"recording\"}");
+            });
+        mcp.AddTool("self.recording.stop",
+            "Stop the silent meeting recording, drain and close. Also triggered by stroking the "
+            "top of the head twice (double touch).",
+            PropertyList(),
+            [this](const PropertyList&) -> ReturnValue {
+                if (!recording_) return std::string("{\"status\":\"not_recording\"}");
+                const PcmStreamerStats st = StopStreaming();
+                char buf[256];
+                snprintf(buf, sizeof(buf),
+                         "{\"status\":\"stopped\",\"frames_in\":%u,\"frames_sent\":%u,"
+                         "\"frames_dropped\":%u,\"queue_peak\":%u,\"send_error\":%s}",
+                         (unsigned)st.frames_in, (unsigned)st.frames_sent,
+                         (unsigned)st.frames_dropped, (unsigned)st.queue_peak,
+                         st.send_error ? "true" : "false");
+                ESP_LOGI(TAG, "Recording (stream) stopped: %s", buf);
+                return std::string(buf);
             });
     }
 
@@ -2276,6 +2423,52 @@ private:
         auto& touch_point = ft6336_->GetTouchPoint();
         int64_t now = esp_timer_get_time() / 1000;
 
+        // 双指轻点屏幕 = 开始录音（非录音态；不干扰单击/双击/滑动/摸头）
+        static bool two_finger_prev = false;
+        if (!recording_) {
+            if (touch_point.num >= 2) {
+                two_finger_prev = true;
+                return;  // 两指按住期间不参与普通手势
+            } else if (two_finger_prev) {
+                two_finger_prev = false;
+                ESP_LOGI(TAG, "two-finger tap -> start recording");
+                Application::GetInstance().Schedule([this]() {
+                    if (!StartStreaming()) {
+                        ESP_LOGW(TAG, "two-finger start failed");
+                    }
+                });
+                return;
+            }
+        } else {
+            two_finger_prev = false;
+        }
+
+        // 录音中：屏幕双击 = 静默停止（独立于普通手势；切到主任务执行 StopStreaming）
+        static bool rec_tap_prev = false;
+        static int rec_tap_count = 0;
+        static int64_t rec_first_tap_ms = 0;
+        if (recording_) {
+            const bool pressed = touch_point.num > 0;
+            if (pressed && !rec_tap_prev) {
+                if (rec_tap_count == 0 || now - rec_first_tap_ms > 800) {
+                    rec_tap_count = 1;
+                    rec_first_tap_ms = now;
+                } else {
+                    ++rec_tap_count;
+                }
+                if (rec_tap_count >= 2) {
+                    ESP_LOGI(TAG, "screen double-tap -> silent stop recording");
+                    rec_tap_count = 0;
+                    Application::GetInstance().Schedule([this]() { StopStreaming(); });
+                }
+            }
+            if (rec_tap_count > 0 && now - rec_first_tap_ms > 800) rec_tap_count = 0;
+            rec_tap_prev = pressed;
+            return;
+        }
+        rec_tap_count = 0;
+        rec_tap_prev = touch_point.num > 0;
+
         // ==== 深度睡眠态触摸短路守卫 ====
         // 睡眠时屏/LED/舵机/唤醒词全关，唯一唤醒方式是点击屏幕。
         // 用独立 static 变量跟踪睡眠态触摸状态，不污染下方现有手势识别状态机。
@@ -2538,6 +2731,10 @@ public:
             servo_ok_ = servo_.Begin();
             RegisterServoMcpTools();
         }
+
+        // 会议录音最小闭环：注册录音 MCP 工具（与 PY32 是否找到无关）。
+        RegisterRecordingMcpTools();
+        InitializeRecBlinkTimer();
 
         auto* avatar_display = static_cast<M5StackAvatarDisplay*>(display_);
         if (servo_ok_) {

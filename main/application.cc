@@ -496,6 +496,9 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+        if (meeting_recording_) {
+            return;  // 会议录音静默：丢弃服务端 TTS，绝不发声
+        }
         if (GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
@@ -526,6 +529,9 @@ void Application::InitializeProtocol() {
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
                     aborted_ = false;
+                    if (meeting_recording_) {
+                        return;  // 会议录音静默：不进入说话状态
+                    }
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
@@ -781,6 +787,9 @@ void Application::HandleWakeWordDetectedEvent() {
     if (!protocol_) {
         return;
     }
+    if (meeting_recording_) {
+        return;  // 会议录音静默：忽略唤醒，不进入对话
+    }
 
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
@@ -873,7 +882,10 @@ void Application::HandleStateChangedEvent() {
             display->ClearChatMessages();  // Clear messages first
             display->SetEmotion("neutral"); // Then set emotion (wechat mode checks child count)
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            if (!meeting_recording_) {
+                // 会议录音静默期间不得重新开启唤醒词，否则会再次进入对话。
+                audio_service_.EnableWakeWordDetection(true);
+            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -939,8 +951,28 @@ void Application::Schedule(std::function<void()>&& callback) {
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
 }
 
-void Application::AbortSpeaking(AbortReason reason) {
-    ESP_LOGI(TAG, "Abort speaking");
+void Application::SetMeetingRecording(bool on) {
+    if (meeting_recording_ == on) {
+        return;
+    }
+    meeting_recording_ = on;
+    if (on) {
+        // 关闭唤醒词与对话上行（录音仍通过 PcmTap 持续采集），并停止当前播放。
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.EnableWakeWordDetection(false);
+        auto st = GetDeviceState();
+        if (st == kDeviceStateSpeaking || st == kDeviceStateListening) {
+            AbortSpeaking(kAbortReasonNone);
+            SetDeviceState(kDeviceStateIdle);
+        }
+        ESP_LOGI(TAG, "Meeting recording ON: dialog/TTS suppressed");
+    } else {
+        audio_service_.EnableWakeWordDetection(true);
+        ESP_LOGI(TAG, "Meeting recording OFF: dialog restored");
+    }
+}
+
+void Application::AbortSpeaking(AbortReason reason) {    ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
@@ -1092,6 +1124,9 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 }
 
 bool Application::CanEnterSleepMode() {
+    if (meeting_recording_) {
+        return false;  // 会议录音期间禁止省电/深睡（否则会关麦、熄灯、掐断录音）
+    }
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;
     }
