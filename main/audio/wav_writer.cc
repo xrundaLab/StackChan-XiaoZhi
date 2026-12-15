@@ -68,7 +68,9 @@ std::string WavWriter::MakeSessionId(bool time_synced, int64_t epoch_ms) {
     static const uint32_t salt = SessionSalt();
     char buf[48];
     if (time_synced) {
-        std::snprintf(buf, sizeof(buf), "S%013" PRId64 "-%06u", epoch_ms, n);
+        // 用 32 位秒级时间戳，避免 nano printf 不支持 %lld 的问题。
+        std::snprintf(buf, sizeof(buf), "S%010u-%06u",
+                      static_cast<unsigned>(epoch_ms / 1000), n);
     } else {
         // 未同步时钟：加运行时随机盐，降低跨重启重名覆盖已录音文件的概率。
         std::snprintf(buf, sizeof(buf), "U%08x-%06u", static_cast<unsigned>(salt), n);
